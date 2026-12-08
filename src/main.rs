@@ -4,13 +4,14 @@
 //! canvas center (zoom, pan, multi-select, align), inspector right, address map bottom.
 
 use uwin_studio::build::{allocate, build, Alloc, Output};
+use uwin_studio::history;
 use uwin_studio::project::{default_widgets, Align as TextAlign, Event, Page, Project, ScreenTheme, Widget, WidgetKind, PRESETS};
 use uwin_studio::render::{load_image, render, Mode};
 use uwin_studio::sim::Sim;
 use uwin_studio::snap::{lines, snap_axis};
 use std::io::{Read, Write};
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use eframe::egui::{self, Color32, CollapsingHeader, Key, PointerButton, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -199,6 +200,27 @@ enum Drag {
     Box { start: Pos2 },
 }
 
+/// Flow view drag: moving a screen card (by this much), or linking a button to a screen.
+enum FlowDrag {
+    Move(usize, Vec2),
+    Link { page: usize, widget: usize },
+}
+
+fn mtime(p: &Path) -> Option<SystemTime> {
+    std::fs::metadata(p).and_then(|m| m.modified()).ok()
+}
+
+/// Curved arrow a -> b with a dot at the start.
+fn arrow(p: &egui::Painter, a: Pos2, b: Pos2, color: Color32, width: f32) {
+    let dx = if b.x >= a.x { 60.0 } else { -60.0 };
+    let (c1, c2) = (a + Vec2::new(dx, 0.0), b - Vec2::new(dx, 0.0));
+    p.add(egui::epaint::CubicBezierShape::from_points_stroke([a, c1, c2, b], false, Color32::TRANSPARENT, Stroke::new(width, color)));
+    let d = (b - c2).normalized() * 10.0;
+    let n = Vec2::new(-d.y, d.x) * 0.5;
+    p.add(egui::Shape::convex_polygon(vec![b, b - d + n, b - d - n], color, Stroke::NONE));
+    p.circle_filled(a, 4.0, color);
+}
+
 #[derive(Clone, Copy)]
 enum Align {
     Left,
@@ -250,6 +272,16 @@ struct App {
     /// Editor colors; `themes` = built-ins + themes/*.json, re-read when the picker opens.
     theme: theme::Theme,
     themes: Vec<theme::Theme>,
+    /// Project file's modified time as last read/written here; a newer one (MCP agent) reloads.
+    disk: Option<SystemTime>,
+    disk_check: Instant,
+    history: Vec<history::Entry>,
+    /// Flow view (screens as cards, arrows for navigation) instead of the canvas.
+    flow: bool,
+    flow_pan: Vec2,
+    flow_zoom: f32,
+    flow_thumbs: Vec<Option<(Page, egui::TextureHandle)>>,
+    flow_drag: Option<FlowDrag>,
 }
 
 impl App {
@@ -287,6 +319,14 @@ impl App {
             ports: vec![],
             port_name: String::new(),
             baud: 115200,
+            disk: None,
+            disk_check: Instant::now(),
+            history: vec![],
+            flow: false,
+            flow_pan: Vec2::ZERO,
+            flow_zoom: 1.0,
+            flow_thumbs: vec![],
+            flow_drag: None,
         };
         let saved = theme::saved_name();
         if let Some(t) = app.themes.iter().find(|t| t.name == saved) {
@@ -324,6 +364,8 @@ impl App {
             Ok(proj) => {
                 self.project = proj;
                 self.status = format!("Opened {}", p.display());
+                self.disk = mtime(&p);
+                self.history = history::log(&p, 50);
                 self.path = Some(p);
                 self.page = 0;
                 self.selected.clear();
@@ -347,6 +389,9 @@ impl App {
         match std::fs::write(&p, json) {
             Ok(()) => {
                 self.status = format!("Saved {}", p.display());
+                self.disk = mtime(&p);
+                history::commit(&p, "Saved in editor");
+                self.history = history::log(&p, 50);
                 true
             }
             Err(e) => {
@@ -614,6 +659,210 @@ impl App {
         }
     }
 
+    /// Reload when another program (the MCP agent) rewrites the project file.
+    /// The editor's own version goes on the undo stack, so Ctrl+Z brings it back.
+    fn watch(&mut self, ctx: &egui::Context) {
+        ctx.request_repaint_after(Duration::from_millis(500));
+        if self.disk_check.elapsed() < Duration::from_millis(400) {
+            return;
+        }
+        self.disk_check = Instant::now();
+        let Some(p) = self.path.clone() else { return };
+        let m = mtime(&p);
+        if m.is_none() || m == self.disk {
+            return;
+        }
+        // Half-written file fails to parse: try again next tick.
+        let Some(proj) = std::fs::read_to_string(&p).ok().and_then(|s| serde_json::from_str::<Project>(&s).ok()) else { return };
+        self.disk = m;
+        self.history = history::log(&p, 50);
+        if proj == self.project || proj.pages.is_empty() {
+            return;
+        }
+        self.undo.push(std::mem::replace(&mut self.project, proj));
+        self.redo.clear();
+        self.page = self.page.min(self.project.pages.len() - 1);
+        self.fix_selection();
+        self.refresh_assets();
+        self.status = "Updated from file (agent edit) - Ctrl+Z undoes it".into();
+    }
+
+    fn history_panel(&mut self, ui: &mut egui::Ui) {
+        let Some(p) = self.path.clone() else {
+            ui.weak("Save the project to start its history");
+            return;
+        };
+        if self.history.is_empty() {
+            ui.weak("No versions yet: every save (yours or the agent's) is kept here. Needs git.");
+        }
+        let mut restore = None;
+        for e in &self.history {
+            ui.horizontal(|ui| {
+                if ui.small_button("↺").on_hover_text(format!("Restore {} (then Save to keep it)", e.hash)).clicked() {
+                    restore = Some(e.hash.clone());
+                }
+                ui.label(RichText::new(&e.msg).small());
+                ui.weak(RichText::new(&e.when).small());
+            });
+        }
+        if let Some(h) = restore {
+            match history::show(&p, &h).and_then(|s| serde_json::from_str::<Project>(&s).ok()) {
+                Some(old) if !old.pages.is_empty() => {
+                    self.undo.push(std::mem::replace(&mut self.project, old));
+                    self.page = self.page.min(self.project.pages.len() - 1);
+                    self.fix_selection();
+                    self.status = format!("Restored {h} - Save to keep it, Ctrl+Z to go back");
+                }
+                _ => self.status = format!("Could not read version {h}"),
+            }
+        }
+    }
+
+    /// Figma-style prototype map: every screen as a card, arrows for button "goto" and swipes.
+    /// Drag a card to move it, drag from a button dot to a card to link, double-click to edit.
+    fn flow_view(&mut self, ui: &mut egui::Ui) {
+        let area = ui.available_rect_before_wrap();
+        let bg = ui.allocate_rect(area, Sense::click_and_drag());
+        if bg.hovered() {
+            let (zd, scroll) = ui.input(|i| (i.zoom_delta(), i.smooth_scroll_delta));
+            self.flow_zoom = (self.flow_zoom * zd).clamp(0.2, 4.0);
+            self.flow_pan += scroll;
+        }
+        if bg.dragged() {
+            self.flow_pan += bg.drag_delta();
+        }
+        let painter = ui.painter_at(area);
+        painter.rect_filled(area, 0.0, theme::c(self.theme.canvas));
+        let (pw, ph) = (self.project.width as f32, self.project.height as f32);
+        let cw = 220.0 * self.flow_zoom;
+        let s = cw / pw; // screen px -> card px
+        let n = self.project.pages.len();
+
+        // Card rects.
+        let origin = area.min + Vec2::splat(40.0) + self.flow_pan;
+        let rects: Vec<Rect> = (0..n)
+            .map(|i| {
+                let auto = ((i % 4) as f32 * 300.0, (i / 4) as f32 * (220.0 * ph / pw + 90.0));
+                let (x, y) = self.project.pages[i].flow.unwrap_or(auto);
+                let mut at = origin + Vec2::new(x, y) * self.flow_zoom;
+                if let Some(FlowDrag::Move(m, d)) = &self.flow_drag {
+                    if *m == i {
+                        at += *d;
+                    }
+                }
+                Rect::from_min_size(at, Vec2::new(cw, ph * s))
+            })
+            .collect();
+        let card_at = |pos: Pos2| rects.iter().rposition(|r| r.contains(pos));
+        let button_at = |page: &Page, r: Rect, pos: Pos2| {
+            page.widgets.iter().rposition(|w| {
+                matches!(w.kind, WidgetKind::Button { .. })
+                    && Rect::from_min_size(r.min + Vec2::new(w.x as f32, w.y as f32) * s, Vec2::new(w.w as f32, w.h as f32) * s).contains(pos)
+            })
+        };
+        let center = |w: &Widget, r: Rect| r.min + Vec2::new(w.x as f32 + w.w as f32 / 2.0, w.y as f32 + w.h as f32 / 2.0) * s;
+        let edge = |from: Pos2, to: Rect| if to.center().x >= from.x { to.left_center() } else { to.right_center() };
+
+        // Thumbnails (re-rendered only when a screen changes).
+        self.flow_thumbs.resize_with(n, || None);
+        for (i, page) in self.project.pages.iter().enumerate() {
+            if self.flow_thumbs[i].as_ref().is_none_or(|(p, _)| p != page) {
+                let px = render(page, self.project.width, self.project.height, Mode::Preview, &self.base());
+                let img = egui::ColorImage::from_rgba_premultiplied([px.width() as usize, px.height() as usize], px.data());
+                self.flow_thumbs[i] = Some((page.clone(), ui.ctx().load_texture(format!("flow{i}"), img, egui::TextureOptions::LINEAR)));
+            }
+        }
+
+        // Cards.
+        let text = ui.visuals().text_color();
+        for (i, r) in rects.iter().enumerate() {
+            let page = &self.project.pages[i];
+            painter.rect_filled(r.translate(Vec2::new(0.0, 4.0)).expand(4.0), 6.0, Color32::from_black_alpha(40));
+            if let Some((_, t)) = &self.flow_thumbs[i] {
+                painter.image(t.id(), *r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+            }
+            let border = if i == self.page { Stroke::new(2.0, ACCENT) } else { Stroke::new(1.0, Color32::from_gray(90)) };
+            painter.rect_stroke(*r, 2.0, border, StrokeKind::Outside);
+            painter.text(r.left_top() - Vec2::new(0.0, 6.0), egui::Align2::LEFT_BOTTOM, format!("{i}  {}", page.name), egui::FontId::proportional(13.0), text);
+        }
+
+        // Links: button goto (accent) and swipes (grey).
+        for (i, page) in self.project.pages.iter().enumerate() {
+            for w in &page.widgets {
+                if let WidgetKind::Button { goto, .. } = &w.kind {
+                    let a = center(w, rects[i]);
+                    match goto.filter(|g| *g < n && *g != i) {
+                        Some(g) => arrow(&painter, a, edge(a, rects[g]), ACCENT, 2.0),
+                        None => {
+                            painter.circle_stroke(a, 4.0, Stroke::new(1.5, ACCENT));
+                        }
+                    }
+                }
+            }
+            for (to, side) in [(page.swipe.0, rects[i].left_center()), (page.swipe.1, rects[i].right_center())] {
+                if let Some(g) = to.filter(|g| *g < n && *g != i) {
+                    arrow(&painter, side, edge(side, rects[g]), Color32::from_gray(140), 1.0);
+                }
+            }
+        }
+
+        // Card interaction (cards are on top of the background).
+        let pointer = ui.input(|i| i.pointer.interact_pos());
+        let mut set_goto = None;
+        for (i, r) in rects.iter().enumerate() {
+            let resp = ui.interact(*r, ui.scope_id().with(("flow", i)), Sense::click_and_drag());
+            if resp.drag_started() {
+                let start = resp.interact_pointer_pos().unwrap_or(r.center());
+                self.flow_drag = Some(match button_at(&self.project.pages[i], *r, start) {
+                    Some(widget) => FlowDrag::Link { page: i, widget },
+                    None => FlowDrag::Move(i, Vec2::ZERO),
+                });
+            }
+            if resp.dragged() {
+                if let Some(FlowDrag::Move(m, d)) = &mut self.flow_drag {
+                    if *m == i {
+                        *d += resp.drag_delta();
+                    }
+                }
+            }
+            if resp.drag_stopped() {
+                match self.flow_drag.take() {
+                    Some(FlowDrag::Move(m, _)) if m == i => {
+                        let pos = (rects[m].min - origin) / self.flow_zoom;
+                        self.project.pages[m].flow = Some((pos.x.round(), pos.y.round()));
+                    }
+                    Some(FlowDrag::Link { page, widget }) => {
+                        if let Some(target) = pointer.and_then(card_at).filter(|t| *t != page) {
+                            set_goto = Some((page, widget, target));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if resp.clicked() {
+                self.page = i;
+                self.selected.clear();
+            }
+            if resp.double_clicked() {
+                (self.page, self.flow) = (i, false);
+                self.selected.clear();
+            }
+            resp.on_hover_text("Drag to move · drag from a button dot to another screen to link · double-click to edit");
+        }
+        if let Some(FlowDrag::Link { page, widget }) = &self.flow_drag {
+            if let (Some(w), Some(to)) = (self.project.pages[*page].widgets.get(*widget), pointer) {
+                arrow(&painter, center(w, rects[*page]), to, Color32::YELLOW, 2.0);
+            }
+        }
+        if let Some((page, widget, target)) = set_goto {
+            let w = &mut self.project.pages[page].widgets[widget];
+            if let WidgetKind::Button { goto, .. } = &mut w.kind {
+                *goto = Some(target);
+            }
+            self.status = format!("{} now opens screen {target}", w.name);
+        }
+    }
+
     fn toolbar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.label(RichText::new("UWIN Studio").strong().color(ACCENT));
@@ -647,6 +896,9 @@ impl App {
             let run = ui.selectable_label(running, RichText::new("▶ Simulate").strong());
             if run.on_hover_text("Run the screen: touch it, watch the UART frames, connect a COM port").clicked() && !running {
                 self.start_sim();
+            }
+            if !running {
+                ui.toggle_value(&mut self.flow, "🔀 Flow").on_hover_text("Map of all screens and how buttons link them");
             }
             ui.separator();
             let build = egui::Button::new(RichText::new("⚙ Build").strong().color(Color32::WHITE)).fill(ACCENT);
@@ -1020,6 +1272,7 @@ impl App {
     }
 
     fn left_panel(&mut self, ui: &mut egui::Ui) {
+        CollapsingHeader::new("HISTORY").default_open(false).show(ui, |ui| self.history_panel(ui));
         CollapsingHeader::new("PROJECT").default_open(false).show(ui, |ui| {
             egui::Grid::new("libs").num_columns(2).show(ui, |ui| {
                 ui.label("Page pictures");
@@ -1144,7 +1397,7 @@ impl App {
                 if ui.button("+ Screen").clicked() {
                     let n = self.project.pages.len();
                     let bg = self.project.pages[self.page].bg;
-                    self.project.pages.push(Page { name: format!("screen{n}"), bg, bg_image: None, swipe: (None, None), widgets: vec![] });
+                    self.project.pages.push(Page { name: format!("screen{n}"), bg, bg_image: None, flow: None, swipe: (None, None), widgets: vec![] });
                     self.page = n;
                     self.selected.clear();
                 }
@@ -2078,6 +2331,7 @@ fn vp_editor(ui: &mut egui::Ui, vp: &mut Option<u16>, resolved: Option<u16>) {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.watch(&ui.ctx().clone());
         let before = self.project.clone();
         let font = self.project.font.as_ref().map(|f| self.base().join(f));
         if uwin_studio::render::set_font(font.as_deref()) {
@@ -2114,8 +2368,12 @@ impl eframe::App for App {
             egui::ScrollArea::vertical().show(ui, |ui| self.inspector(ui, &allocs));
         });
         egui::Panel::bottom("map").resizable(true).default_size(150.0).show(ui, |ui| self.address_map(ui, &allocs, &warnings));
-        egui::Panel::top("tabs").show(ui, |ui| self.screen_tabs(ui));
-        egui::CentralPanel::no_frame().show(ui, |ui| self.canvas(ui));
+        if self.flow {
+            egui::CentralPanel::no_frame().show(ui, |ui| self.flow_view(ui));
+        } else {
+            egui::Panel::top("tabs").show(ui, |ui| self.screen_tabs(ui));
+            egui::CentralPanel::no_frame().show(ui, |ui| self.canvas(ui));
+        }
         self.warn_count = warnings.len();
 
         // Property/page edits: one undo step per change (drags push their own at start).

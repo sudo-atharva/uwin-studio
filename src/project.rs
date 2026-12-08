@@ -150,6 +150,9 @@ pub struct Page {
     /// Pages a finger swipe goes to: (swipe right = previous, swipe left = next).
     #[serde(default)]
     pub swipe: (Option<usize>, Option<usize>),
+    /// Position of this screen's card in the Flow view (None = auto grid).
+    #[serde(default)]
+    pub flow: Option<(f32, f32)>,
     pub widgets: Vec<Widget>,
 }
 
@@ -517,7 +520,7 @@ impl Default for Project {
             unicode_lib: unicode_lib(),
             unicode_max: unicode_max(),
             theme: ScreenTheme::default(),
-            pages: vec![Page { name: "home".into(), bg: [15, 23, 42], bg_image: None, swipe: (None, None), widgets: vec![] }],
+            pages: vec![Page { name: "home".into(), bg: [15, 23, 42], bg_image: None, flow: None, swipe: (None, None), widgets: vec![] }],
         }
     }
 }

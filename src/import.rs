@@ -73,7 +73,7 @@ pub fn import(dir: &Path, project_dir: &Path) -> Result<(Project, Vec<String>), 
             }
         };
         index.insert(id, pages.len());
-        pages.push(Page { name, bg: [0; 3], bg_image, swipe: (None, None), widgets: vec![] });
+        pages.push(Page { name, bg: [0; 3], bg_image, flow: None, swipe: (None, None), widgets: vec![] });
     }
     if !placeholders.is_empty() {
         report.push(format!("page number(s) {} unused in the original: kept as empty pages so the others keep their numbers", placeholders.join(", ")));

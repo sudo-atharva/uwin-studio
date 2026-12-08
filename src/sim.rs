@@ -830,12 +830,12 @@ mod tests {
             unicode_max: 0x052F,
             theme: Default::default(),
             pages: vec![
-                Page { name: "a".into(), bg: [0; 3], bg_image: None, swipe: (None, None), widgets: vec![
+                Page { name: "a".into(), bg: [0; 3], bg_image: None, flow: None, swipe: (None, None), widgets: vec![
                     Widget::new(kind("Button"), "key", 0, 0),          // VP 0x1000, key 1
                     Widget::new(kind("Toggle"), "t", 200, 0),          // VP 0x1010
                     Widget::new(go, "go", 0, 200),
                 ]},
-                Page { name: "b".into(), bg: [0; 3], bg_image: None, swipe: (None, None), widgets: vec![Widget::new(kind("Number Input"), "n", 0, 0)] },
+                Page { name: "b".into(), bg: [0; 3], bg_image: None, flow: None, swipe: (None, None), widgets: vec![Widget::new(kind("Number Input"), "n", 0, 0)] },
             ],
         };
         let mut s = Sim::new(&p);

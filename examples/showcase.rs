@@ -123,7 +123,7 @@ fn main() {
     }
     ws.push(w(fan, "spinner", (512, 372, 64, 64), "Animation: plays its frames on its own"));
     ws.push(w(WidgetKind::Image { path: "assets/logo.png".into() }, "logo", (700, 372, 64, 64), "Static picture"));
-    pages.push(Page { name: "buttons".into(), bg, bg_image: None, swipe: (None, Some(1)), widgets: ws });
+    pages.push(Page { name: "buttons".into(), bg, bg_image: None, flow: None, swipe: (None, Some(1)), widgets: ws });
 
     // ---------- 1: inputs
     let mut ws = chrome(1, n, "2  Inputs");
@@ -156,7 +156,7 @@ fn main() {
     let mut load = pal("Button");
     set_text(&mut load, "Load");
     ws.push(w(load, "load", (668, 268, 100, 56), "Key 0x0001: MCU reads VP_FILES and loads that row"));
-    pages.push(Page { name: "inputs".into(), bg, bg_image: None, swipe: (Some(0), Some(2)), widgets: ws });
+    pages.push(Page { name: "inputs".into(), bg, bg_image: None, flow: None, swipe: (Some(0), Some(2)), widgets: ws });
 
     // ---------- 2: displays
     let mut ws = chrome(2, n, "3  Displays");
@@ -177,7 +177,7 @@ fn main() {
     }
     ws.push(w(vbar, "volume_bar", (640, 76, 30, 200), "Vertical progress: MCU echoes the knob here"));
     ws.push(label("note2", "Turn the knob: the MCU copies it to the bar", 16.0, (412, 300, 360, 28)));
-    pages.push(Page { name: "displays".into(), bg, bg_image: None, swipe: (Some(1), Some(3)), widgets: ws });
+    pages.push(Page { name: "displays".into(), bg, bg_image: None, flow: None, swipe: (Some(1), Some(3)), widgets: ws });
 
     // ---------- 3: graphics
     let mut ws = chrome(3, n, "4  Graphics");
@@ -185,7 +185,7 @@ fn main() {
     ws.push(w(pal("QR Code"), "qr", (560, 76, 160, 160), "QR code of the text the MCU writes"));
     ws.push(w(pal("Drawing"), "canvas", (24, 316, 480, 148), "Drawing area: MCU writes basic-graphics commands"));
     ws.push(label("note3", "MCU draws boxes here", 16.0, (520, 316, 260, 28)));
-    pages.push(Page { name: "graphics".into(), bg, bg_image: None, swipe: (Some(2), None), widgets: ws });
+    pages.push(Page { name: "graphics".into(), bg, bg_image: None, flow: None, swipe: (Some(2), None), widgets: ws });
 
     let p = Project { pages, ..Project::default() };
     std::fs::write("examples/showcase/showcase.uwin", serde_json::to_string_pretty(&p).unwrap()).unwrap();

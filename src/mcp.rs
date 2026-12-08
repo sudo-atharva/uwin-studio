@@ -26,17 +26,19 @@ Keep calls few (each answer costs tokens):
 4. screenshot once per screen at the end (not after every change); fix with update_widget (also takes a "widgets" list).
 5. build: writes DWIN_SET, ui_map.txt and ui_gen.h; returns warnings (map=true adds the address map).
 6. Optional: sim_start, sim_tap / sim_drag / sim_type, sim_read, sim_send.
-Edits are saved to the .uwin file at once; reopen it in the editor to see them."#;
+Edits are saved to the .uwin file at once; an open editor shows them live."#;
 
 struct Server {
     project: Project,
     path: Option<PathBuf>,
     sim: Option<Sim>,
+    /// Tool being run, for the history commit message.
+    tool: String,
 }
 
 /// Run until stdin closes.
 pub fn serve(input: impl BufRead, mut output: impl Write) {
-    let mut s = Server { project: Project::default(), path: None, sim: None };
+    let mut s = Server { project: Project::default(), path: None, sim: None, tool: String::new() };
     for line in input.lines().map_while(Result::ok) {
         let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
         let Some(id) = msg.get("id").cloned() else { continue }; // notification: nothing to answer
@@ -185,6 +187,7 @@ impl Server {
             std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
         }
         std::fs::write(p, serde_json::to_string_pretty(&self.project).unwrap()).map_err(|e| format!("save {}: {e}", p.display()))?;
+        crate::history::commit(p, &format!("Agent: {}", self.tool));
         Ok(String::new())
     }
 
@@ -320,6 +323,7 @@ impl Server {
 
     fn call(&mut self, name: &str, a: &Value) -> Result<Vec<Value>, String> {
         let s = |a: &Value, k: &str| a.get(k).and_then(Value::as_str).map(str::to_string);
+        self.tool = name.into();
         let msg = match name {
             "new_project" => {
                 let path = PathBuf::from(s(a, "path").ok_or("path missing")?);
@@ -342,7 +346,7 @@ impl Server {
             "set_project" => {
                 self.project = serde_json::from_value(a["project"].clone()).map_err(|e| format!("bad project JSON: {e}"))?;
                 if self.project.pages.is_empty() {
-                    self.project.pages.push(Page { name: "main".into(), bg: [15, 23, 42], bg_image: None, swipe: (None, None), widgets: vec![] });
+                    self.project.pages.push(Page { name: "main".into(), bg: [15, 23, 42], bg_image: None, flow: None, swipe: (None, None), widgets: vec![] });
                 }
                 self.sim = None;
                 format!("project replaced{}\n{}", self.save()?, self.summary())
@@ -399,7 +403,7 @@ impl Server {
             "add_screen" => {
                 let name = s(a, "name").ok_or("name missing")?;
                 let bg = rgb(&a["bg"]).unwrap_or(self.project.theme.bg);
-                self.project.pages.push(Page { name: name.clone(), bg, bg_image: None, swipe: (None, None), widgets: vec![] });
+                self.project.pages.push(Page { name: name.clone(), bg, bg_image: None, flow: None, swipe: (None, None), widgets: vec![] });
                 format!("added screen {} '{name}'{}", self.project.pages.len() - 1, self.save()?)
             }
             "update_screen" => {

@@ -195,7 +195,7 @@ fn key_page(name: &str, area: Area, cols: f32, rows: f32, g: i32, keys: &[Key]) 
     let kh = (h - g) as f32 / rows - g as f32;
     let mut panel = Widget::new(WidgetKind::Panel { color: [30, 41, 59], radius: 12.0 }, "kb", x0, y0);
     (panel.w, panel.h) = (w, h);
-    let mut page = Page { name: name.into(), bg: [0; 3], bg_image: None, swipe: (None, None), widgets: vec![panel] };
+    let mut page = Page { name: name.into(), bg: [0; 3], bg_image: None, flow: None, swipe: (None, None), widgets: vec![panel] };
     let mut codes = vec![None];
     for &(label, code, c, r, cs, rs) in keys {
         let x = x0 + g + (c * (kw + g as f32)) as i32;
@@ -255,7 +255,7 @@ pub(crate) fn keyboard(sw: i32, sh: i32) -> (Extra, Area) {
 pub(crate) fn menu(w: &Widget, options: &[String], size: f32, fg: Rgb, bg: Rgb, sh: i32) -> (Extra, Area) {
     let h = w.h * options.len().max(1) as i32;
     let y = if w.y + w.h + h <= sh { w.y + w.h } else { (w.y - h).max(0) };
-    let mut page = Page { name: format!("_list_{}", w.name), bg: [0; 3], bg_image: None, swipe: (None, None), widgets: vec![] };
+    let mut page = Page { name: format!("_list_{}", w.name), bg: [0; 3], bg_image: None, flow: None, swipe: (None, None), widgets: vec![] };
     let mut codes = vec![];
     for (i, o) in options.iter().enumerate() {
         let mut k = key_button(o, (w.x, y + i as i32 * w.h, w.w, w.h), size, bg);
@@ -1025,7 +1025,7 @@ mod tests {
             unicode_max: 0x052F,
             theme: Default::default(),
             pages: vec![
-                Page { name: "home".into(), bg: [10, 20, 30], bg_image: None, swipe: (None, None), widgets: vec![
+                Page { name: "home".into(), bg: [10, 20, 30], bg_image: None, flow: None, swipe: (None, None), widgets: vec![
                     Widget::new(palette("Button"), "start", 20, 20),
                     Widget::new(goto, "settings", 20, 100),
                     Widget::new(palette("Number"), "temp", 300, 20),
@@ -1034,7 +1034,7 @@ mod tests {
                     Widget::new(palette("Slider"), "current", 300, 300),
                     Widget::new(plus, "temp_up", 500, 20),
                 ]},
-                Page { name: "settings".into(), bg: [0, 0, 0], bg_image: None, swipe: (None, None), widgets: vec![] },
+                Page { name: "settings".into(), bg: [0, 0, 0], bg_image: None, flow: None, swipe: (None, None), widgets: vec![] },
             ],
         }
     }

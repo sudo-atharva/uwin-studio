@@ -5,6 +5,7 @@
 
 pub mod build;
 pub mod control;
+pub mod history;
 pub mod icl;
 pub mod import;
 pub mod mcp;
